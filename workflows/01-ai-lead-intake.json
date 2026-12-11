@@ -1,0 +1,665 @@
+{
+  "name": "AI lead intake – score, save, alert, auto-reply",
+  "nodes": [
+    {
+      "id": "295eb0a5-22cc-46b8-8e44-b93838452e4d",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        -260
+      ],
+      "parameters": {
+        "content": "## AI lead intake for a service business\nWebsite form → n8n webhook → AI reads the message → lead is scored, saved and routed.\n\n**What it does**\n1. Validates the form (required fields, email format, hidden anti-spam field)\n2. AI detects the client's language (PL/EN/UA/RU), the service, urgency and budget, and writes a reply in the client's language\n3. Saves every lead to the **leads** data table\n4. Answers the website at once\n5. Hot leads → instant Telegram message to the owner\n6. Client gets an auto-reply e-mail in their language\n\n**AI modes** (Business settings → aiMode)\n- `live` – Claude API (credential: Anthropic API key)\n- `demo` – built-in rules, no API key needed\nIf the Claude call fails, the rules take over automatically.",
+        "width": 520,
+        "height": 400,
+        "color": 7
+      }
+    },
+    {
+      "id": "166c1332-c77d-439e-aefa-609ab754834a",
+      "name": "Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        160
+      ],
+      "parameters": {
+        "content": "### Setup (10 minutes)\n1. Create a data table **leads** (columns in README)\n2. Edit **Business settings**\n3. Credentials: *Anthropic API key* (Header Auth, name `x-api-key`), *Telegram bot*, *SMTP*\n4. Activate and send the form to `POST /webhook/lead` with JSON: `name, email, phone, message, source` (+ empty `website` honeypot)",
+        "width": 520,
+        "height": 220,
+        "color": 5
+      }
+    },
+    {
+      "id": "aa2310ce-1496-4882-ae47-ddc4b3e6cbdd",
+      "name": "New lead (webhook)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        140,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "webhookId": "527ae713-f538-4b02-8252-e34a4a4d741b"
+    },
+    {
+      "id": "25e323d6-c789-4810-aa58-1f64aaf106bc",
+      "name": "Business settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        360,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7b4d5d77-bcf3-40d9-91cd-96ba167b000d",
+              "name": "settings.businessName",
+              "value": "Studio Fryzur Demo Gdańsk",
+              "type": "string"
+            },
+            {
+              "id": "86ff80cb-30db-4b13-8be6-643f5992da7f",
+              "name": "settings.services",
+              "value": "Website, Online booking, AI assistant / chatbot, Online shop",
+              "type": "string"
+            },
+            {
+              "id": "779db050-03db-402d-ad42-347f80a9e11a",
+              "name": "settings.aiMode",
+              "value": "demo",
+              "type": "string"
+            },
+            {
+              "id": "c36077f3-2542-40ec-a8b7-010f82ad5278",
+              "name": "settings.claudeModel",
+              "value": "claude-haiku-5-5",
+              "type": "string"
+            },
+            {
+              "id": "a91fb098-69b0-4299-b36c-26d59a55e342",
+              "name": "settings.claudeApiUrl",
+              "value": "https://api.anthropic.com/v1/messages",
+              "type": "string"
+            },
+            {
+              "id": "473c5e9a-1811-426c-8217-912da83b0fae",
+              "name": "settings.ownerTelegramChatId",
+              "value": "123456789",
+              "type": "string"
+            },
+            {
+              "id": "37632fba-7dfa-43c8-b493-c4976472bcf9",
+              "name": "settings.fromEmail",
+              "value": "hello@example.com",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e414cf8d-7107-4227-bd20-f8144d217caf",
+      "name": "Validate & clean",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Cleans the form data and checks it. One lead per webhook call.\nconst out = [];\nfor (const item of $input.all()) {\n  const s = item.json.settings || {};\n  const b = item.json.body || {};\n  const clean = (v) => String(v ?? '').replace(/\\s+/g, ' ').trim();\n  const lead = {\n    name: clean(b.name).slice(0, 80),\n    email: clean(b.email).toLowerCase().slice(0, 120),\n    phone: clean(b.phone).replace(/[^\\d+ ]/g, '').slice(0, 20),\n    message: String(b.message ?? '').trim().slice(0, 2000),\n    source: clean(b.source || 'website').slice(0, 60),\n  };\n  const errors = [];\n  if (clean(b.website)) errors.push('spam');                       // hidden honeypot field\n  if (!lead.name) errors.push('name is required');\n  if (!lead.email && !lead.phone) errors.push('email or phone is required');\n  if (lead.email && !/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(lead.email)) errors.push('email is invalid');\n  if (lead.message.length < 5) errors.push('message is too short');\n  lead.id = 'L-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();\n  lead.receivedAt = new Date().toISOString();\n  out.push({ json: { ok: errors.length === 0, errors, lead, settings: s } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "e1623bf5-4d4e-4fdf-a61a-2843c59b023a",
+      "name": "Valid lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c62daef9-2c37-4f7a-bcff-819d14c4425e",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "ee364e4d-56d4-43b9-aa04-e94007f69694",
+      "name": "Reply 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1020,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, errors: $json.errors } }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "3267fb89-9ae5-4c35-a655-7024243df14d",
+      "name": "AI mode = live?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1020,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fa3b272d-ac1d-4124-bd82-c6332899df7b",
+              "leftValue": "={{ $json.settings.aiMode }}",
+              "rightValue": "live",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "8907c6a8-ad54-4ea2-a554-57f9eb2a1a91",
+      "name": "Claude: analyse lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        -220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.settings.claudeApiUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.settings.claudeModel, max_tokens: 700, system: \"You triage incoming website leads for a small business. Business: {biz}. Services: {svc}. Reply with ONLY a JSON object, no other text, with keys: language (one of pl, en, uk, ru \\u2014 the language the client wrote in), service (the best matching service from the list, or Other), urgency (hot = wants to start soon or has a clear budget; warm = real interest; cold = just asking), budget (string as the client wrote it, or null), summary (max 20 words, English, for the owner), reply (2-4 short friendly sentences to the client in the client's language, signed with the business name; do not promise prices, dates or anything not stated), spam (true or false).\".replace('{biz}', $json.settings.businessName).replace('{svc}', $json.settings.services), messages: [{ role: 'user', content: 'New lead:\\n' + JSON.stringify({ name: $json.lead.name, message: $json.lead.message, source: $json.lead.source }) }] }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ANTHROPIC_CRED",
+          "name": "Anthropic API key"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "id": "1d20dd98-c560-4e59-a898-9bd98131509a",
+      "name": "Read Claude JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        -260
+      ],
+      "parameters": {
+        "jsCode": "// Reads Claude's JSON answer. Falls back to safe defaults if a field is missing.\nconst res = $input.first().json;\nconst text = (res.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');\nlet data = {};\ntry { data = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch (e) { data = {}; }\nconst pick = (v, allowed, d) => (allowed.includes(v) ? v : d);\nreturn [{ json: {\n  language: pick(data.language, ['pl', 'en', 'uk', 'ru'], 'en'),\n  service: String(data.service || 'Other').slice(0, 80),\n  urgency: pick(data.urgency, ['hot', 'warm', 'cold'], 'warm'),\n  budget: data.budget ? String(data.budget).slice(0, 40) : null,\n  summary: String(data.summary || '').slice(0, 200),\n  reply: String(data.reply || '').slice(0, 1200),\n  spam: data.spam === true,\n  aiSource: 'claude',\n} }];\n"
+      }
+    },
+    {
+      "id": "cd9403bf-dfcc-47e4-95cc-918b5a323d94",
+      "name": "Rule-based AI (demo / fallback)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        -40
+      ],
+      "parameters": {
+        "jsCode": "// Rule-based fallback: used in demo mode (no API key) and if the Claude call fails.\nconst { lead, settings } = $('Validate & clean').first().json;\nconst t = `${lead.message}`.toLowerCase();\n\nlet language = 'en';\nif (/[іїєґ]/.test(t)) language = 'uk';\nelse if (/[а-яё]/.test(t)) language = 'ru';\nelse if (/[ąćęłńóśźż]|\\b(jest|czy|dla|się|strona|dzień dobry|cześć)\\b/.test(t)) language = 'pl';\n\nconst services = String(settings.services || '').split(',').map((x) => x.trim()).filter(Boolean);\nconst rules = [\n  [/rezerwac|booking|book|запис|брон/, /book|rezerw/i],\n  [/\\bai\\b|asystent|chatbot|\\bbot|ассистент|асистент|бот/, /ai|bot|asyst/i],\n  [/sklep|shop|store|магазин/, /shop|sklep/i],\n  [/stron|website|\\bsite|сайт|landing/, /site|stron|web/i],\n];\nlet service = 'Other';\nfor (const [re, pick] of rules) {\n  if (re.test(t)) { service = services.find((s) => pick.test(s)) || service; if (service !== 'Other') break; }\n}\n\nconst money = t.match(/(\\d[\\d\\s.,]{2,})\\s*(zł|pln|eur|€|\\$|usd|грн|uah)/);\nconst budget = money ? `${money[1].replace(/\\s/g, '')} ${money[2]}` : null;\nconst amount = money ? Number(money[1].replace(/[\\s.,]/g, '')) : 0;\n\nlet urgency = 'warm';\nif (/pilne|asap|urgent|dzisiaj|dziś|today|jutro|tomorrow|this week|w tym tygodniu|срочно|терміново|сегодня|сьогодні/.test(t) || amount >= 2000) urgency = 'hot';\nelse if (/tylko pytam|just asking|someday|kiedyś|просто спрашиваю|просто питаю/.test(t)) urgency = 'cold';\n\nconst spam = /(crypto|casino|seo backlinks|viagra|http[s]?:\\/\\/\\S+\\s+http)/.test(t);\nconst first = lead.name.split(' ')[0];\nconst biz = settings.businessName;\nconst replies = {\n  pl: `Dzień dobry ${first}, dziękujemy za wiadomość! Otrzymaliśmy Twoje zapytanie (${service}). Odezwiemy się najpóźniej w ciągu jednego dnia roboczego. Pozdrawiamy, ${biz}`,\n  en: `Hi ${first}, thank you for your message! We have received your request (${service}) and will get back to you within one business day. Best regards, ${biz}`,\n  uk: `Вітаємо, ${first}! Дякуємо за повідомлення. Ми отримали ваш запит (${service}) і відповімо протягом одного робочого дня. З повагою, ${biz}`,\n  ru: `Здравствуйте, ${first}! Спасибо за сообщение. Мы получили ваш запрос (${service}) и ответим в течение одного рабочего дня. С уважением, ${biz}`,\n};\nconst summary = `${service} request${budget ? `, budget ${budget}` : ''}, ${urgency} lead (${language.toUpperCase()}).`;\nreturn [{ json: { language, service, urgency, budget, summary, reply: replies[language], spam, aiSource: 'rules' } }];\n"
+      }
+    },
+    {
+      "id": "335f4141-d1e2-492d-b459-2979f300dff9",
+      "name": "Score & build record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Combines lead + AI result, scores the lead and builds one flat record.\nconst { lead, settings } = $('Validate & clean').first().json;\nconst ai = $input.first().json;\nconst base = { hot: 90, warm: 60, cold: 30 }[ai.urgency] ?? 50;\nlet score = ai.spam ? 0 : Math.min(100, base + (lead.phone ? 5 : 0) + (ai.budget ? 5 : 0));\nconst thanks = {\n  pl: 'Dziękujemy! Odpowiemy wkrótce.',\n  en: 'Thank you! We will reply soon.',\n  uk: 'Дякуємо! Скоро відповімо.',\n  ru: 'Спасибо! Скоро ответим.',\n};\nconst subject = {\n  pl: `Dziękujemy za wiadomość – ${settings.businessName}`,\n  en: `Thanks for your message – ${settings.businessName}`,\n  uk: `Дякуємо за повідомлення – ${settings.businessName}`,\n  ru: `Спасибо за сообщение – ${settings.businessName}`,\n};\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst alert = `🔥 <b>Hot lead (${score}/100)</b>\\n` +\n  `${esc(lead.name)} · ${ai.language === 'uk' ? 'UA' : ai.language.toUpperCase()} · ${esc(ai.service)}${ai.budget ? ' · ' + esc(ai.budget) : ''}\\n` +\n  (lead.phone ? `📞 ${esc(lead.phone)}\\n` : '') + (lead.email ? `✉️ ${esc(lead.email)}\\n` : '') +\n  `\\n${esc(ai.summary)}\\n\\n<i>„${esc(lead.message.slice(0, 300))}”</i>`;\nreturn [{ json: {\n  id: lead.id,\n  receivedAt: lead.receivedAt,\n  name: lead.name,\n  email: lead.email,\n  phone: lead.phone,\n  message: lead.message,\n  source: lead.source,\n  language: ai.language,\n  service: ai.service,\n  urgency: ai.spam ? 'spam' : ai.urgency,\n  score,\n  budget: ai.budget || '',\n  summary: ai.summary,\n  reply: ai.reply,\n  aiSource: ai.aiSource,\n  status: ai.spam ? 'spam' : 'new',\n  _alert: alert,\n  _thanks: thanks[ai.language] || thanks.en,\n  _subject: subject[ai.language] || subject.en,\n} }];\n"
+      }
+    },
+    {
+      "id": "17035154-f8c8-4cd6-9718-57150d5feae0",
+      "name": "Save to table: leads",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1900,
+        -120
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "leads"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "leadId": "={{ $json.id }}",
+            "receivedAt": "={{ $json.receivedAt }}",
+            "name": "={{ $json.name }}",
+            "email": "={{ $json.email }}",
+            "phone": "={{ $json.phone }}",
+            "message": "={{ $json.message }}",
+            "source": "={{ $json.source }}",
+            "language": "={{ $json.language }}",
+            "service": "={{ $json.service }}",
+            "urgency": "={{ $json.urgency }}",
+            "score": "={{ $json.score }}",
+            "budget": "={{ $json.budget }}",
+            "summary": "={{ $json.summary }}",
+            "reply": "={{ $json.reply }}",
+            "aiSource": "={{ $json.aiSource }}",
+            "status": "={{ $json.status }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6397d926-514e-4904-acd3-4f7d7847fd59",
+      "name": "Reply 200 to website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2120,
+        -120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, id: $('Score & build record').item.json.id, message: $('Score & build record').item.json._thanks } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "31b37440-002f-4e18-80cc-c5149cadd1c4",
+      "name": "Hot lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2340,
+        -240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f9b78136-2183-436a-b775-bdd1246ed4cc",
+              "leftValue": "={{ $('Score & build record').item.json.urgency }}",
+              "rightValue": "hot",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "6a344bb8-650c-4956-84e1-3c1600d98cfd",
+      "name": "Telegram: alert owner",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2560,
+        -260
+      ],
+      "parameters": {
+        "chatId": "={{ $('Validate & clean').item.json.settings.ownerTelegramChatId }}",
+        "text": "={{ $('Score & build record').item.json._alert }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "TELEGRAM_CRED",
+          "name": "Telegram bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a625db92-48c3-422c-9719-44730324e197",
+      "name": "Has e-mail?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2340,
+        20
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b1306011-9899-46bc-b9a6-67cffb77baaa",
+              "leftValue": "={{ $('Score & build record').item.json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "72c86682-6f4a-4d48-aa3e-192919f2bffc",
+              "leftValue": "={{ $('Score & build record').item.json.status }}",
+              "rightValue": "spam",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "a3a09da2-9467-48d7-b780-c8dd3385722c",
+      "name": "E-mail: auto-reply to client",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2560,
+        0
+      ],
+      "parameters": {
+        "fromEmail": "={{ $('Validate & clean').item.json.settings.fromEmail }}",
+        "toEmail": "={{ $('Score & build record').item.json.email }}",
+        "subject": "={{ $('Score & build record').item.json._subject }}",
+        "emailFormat": "text",
+        "text": "={{ $('Score & build record').item.json.reply }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CRED",
+          "name": "SMTP"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "New lead (webhook)": {
+      "main": [
+        [
+          {
+            "node": "Business settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Business settings": {
+      "main": [
+        [
+          {
+            "node": "Validate & clean",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & clean": {
+      "main": [
+        [
+          {
+            "node": "Valid lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid lead?": {
+      "main": [
+        [
+          {
+            "node": "AI mode = live?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI mode = live?": {
+      "main": [
+        [
+          {
+            "node": "Claude: analyse lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rule-based AI (demo / fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude: analyse lead": {
+      "main": [
+        [
+          {
+            "node": "Read Claude JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rule-based AI (demo / fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Claude JSON": {
+      "main": [
+        [
+          {
+            "node": "Score & build record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule-based AI (demo / fallback)": {
+      "main": [
+        [
+          {
+            "node": "Score & build record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score & build record": {
+      "main": [
+        [
+          {
+            "node": "Save to table: leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to table: leads": {
+      "main": [
+        [
+          {
+            "node": "Reply 200 to website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply 200 to website": {
+      "main": [
+        [
+          {
+            "node": "Hot lead?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has e-mail?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot lead?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: alert owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has e-mail?": {
+      "main": [
+        [
+          {
+            "node": "E-mail: auto-reply to client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "Europe/Warsaw"
+  },
+  "pinData": {},
+  "active": false
+}

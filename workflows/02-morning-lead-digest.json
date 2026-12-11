@@ -1,0 +1,222 @@
+{
+  "name": "Morning lead digest (Telegram)",
+  "nodes": [
+    {
+      "id": "e16cc073-e231-4ddd-b7a3-1f91874cbf02",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -200
+      ],
+      "parameters": {
+        "content": "## Morning lead digest\nEvery day at 08:00 the owner gets one Telegram message: how many leads came in the last 24 h, which services and languages, and the top 5 leads by score.\n\nUses the same **leads** data table and Telegram credential as the intake workflow.",
+        "width": 380,
+        "height": 300,
+        "color": 7
+      }
+    },
+    {
+      "id": "5a6bf128-4d0a-4ded-8454-02fed5027425",
+      "name": "Every day 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4dc7979b-93bd-4275-828d-0a080aea2e13",
+      "name": "Digest settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5d8860b2-8cfa-49fb-8b9e-546ab749500a",
+              "name": "ownerTelegramChatId",
+              "value": "123456789",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "46cb0ba3-fc99-4a84-9e76-dfe22dd9fe17",
+      "name": "Read table: leads",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "leads"
+        },
+        "returnAll": true,
+        "options": {}
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "ec0c5f95-b5ce-48c9-8ecd-1e4c284e3687",
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Builds a short morning summary of the last 24 hours.\nconst since = Date.now() - 24 * 3600 * 1000;\nconst rows = $input.all().map((i) => i.json).filter((r) => r.receivedAt && Date.parse(r.receivedAt) >= since && r.status !== 'spam');\nif (!rows.length) return [{ json: { count: 0, text: '' } }];\nconst by = (k) => rows.reduce((m, r) => ((m[r[k]] = (m[r[k]] || 0) + 1), m), {});\nconst fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst top = [...rows].sort((a, b) => b.score - a.score).slice(0, 5)\n  .map((r, i) => `${i + 1}. ${esc(r.name)} – ${esc(r.service)} (${r.score}/100)${r.phone ? ' · ' + esc(r.phone) : ''}`).join('\\n');\nconst hot = rows.filter((r) => r.urgency === 'hot').length;\nconst text = `☀️ <b>Leads in the last 24 h: ${rows.length}</b> (🔥 hot: ${hot})\\n` +\n  `Services: ${esc(fmt(by('service')))}\\nLanguages: ${fmt(by('language')).toUpperCase().replace('UK', 'UA')}\\n\\n<b>Top leads:</b>\\n${top}`;\nreturn [{ json: { count: rows.length, hot, text } }];\n"
+      }
+    },
+    {
+      "id": "b8076aac-0635-417b-ba05-d97d954a241a",
+      "name": "Any leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ac65960b-e540-4cdf-a8c8-62080d7f58d1",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "5c841268-120b-412a-bdaa-9ccddc46ebd8",
+      "name": "Telegram: send digest",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        -20
+      ],
+      "parameters": {
+        "chatId": "={{ $('Digest settings').first().json.ownerTelegramChatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "TELEGRAM_CRED",
+          "name": "Telegram bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every day 08:00": {
+      "main": [
+        [
+          {
+            "node": "Digest settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest settings": {
+      "main": [
+        [
+          {
+            "node": "Read table: leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read table: leads": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Any leads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any leads?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Warsaw"
+  },
+  "pinData": {},
+  "active": false
+}
